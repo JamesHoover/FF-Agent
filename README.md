@@ -48,6 +48,12 @@ no credentials and no network, and why adding a tool mid-season is cheap.
 config or die at runtime; you lose that dimension of analysis and get a warning,
 not a broken Sunday morning.
 
+External player identity is resolved through nflverse's `load_ff_playerids()`
+crosswalk, which carries Yahoo, GSIS, and Sleeper ids for the same player — so
+metrics join on **Yahoo's own player id**, not on a normalized name. Name
+matching stays as a fallback for players missing from the crosswalk (rookies,
+recent signings) and for snap counts, which publish only a name.
+
 ### Layout
 
 ```
@@ -213,9 +219,10 @@ the seams are matters more than a clean-looking surface:
   swaps only and does **not** estimate acceptance likelihood. Doing that properly
   needs a manager-preference model built from transaction history — which is
   already being fetched.
-- **nflverse snap counts and red-zone usage** are stubbed with `TODO`s; target
-  share and carries are wired up. Snap counts need a separate name-alias map;
-  red-zone data needs a large play-by-play pull that should be behind a flag.
+- **nflverse red-zone usage** is not wired up — it needs a large play-by-play
+  pull that should sit behind a config flag. Target share, air-yards share,
+  carries, and snap share all work, joined on Yahoo player id via nflverse's
+  `load_ff_playerids()` crosswalk with a name-match fallback.
 - **Weather** takes the worst wind in a 7-day window rather than the actual
   kickoff day, pending a schedule join.
 - **Draft assistant** from the original spec is not built — the season is

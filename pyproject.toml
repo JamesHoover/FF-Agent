@@ -17,8 +17,6 @@ dependencies = [
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "pyyaml>=6.0",
-    # Analysis
-    "pandas>=2.2",
 ]
 
 [project.optional-dependencies]
@@ -26,10 +24,13 @@ dependencies = [
 app = [
     "streamlit>=1.40",
 ]
-# nflverse pulls a large dependency tree (pyarrow); only the data-sync image
-# needs it, and ff_agent/data/providers/nflverse.py imports it lazily.
+# nflverse pulls a large dependency tree (polars + pyarrow); only the data-sync
+# image needs it, and ff_agent/data/providers/nflverse.py imports it lazily.
+#
+# nflreadpy, not nfl-data-py: the latter is abandoned at 0.3.3 and pins
+# pandas<2 / numpy<2, which would hold the whole project back.
 nflverse = [
-    "nfl-data-py>=0.3.3",
+    "nflreadpy>=0.1.5",
 ]
 dev = [
     "pytest>=8.3",

@@ -3,7 +3,7 @@
 Everything infrastructural lives here so a task file contains only logic. Two
 images because the dependency profiles genuinely differ:
 
-* `ANALYSIS_IMAGE` — adds nfl_data_py (pandas + pyarrow). Big, needed by the
+* `ANALYSIS_IMAGE` — adds nflreadpy (polars + pyarrow). Big, needed by the
   sync task only.
 * `APP_IMAGE` — adds streamlit. What the interactive app runs on.
 
@@ -58,8 +58,8 @@ def _base_image() -> flyte.Image:
     )
 
 
-#: Analysis + sync. Includes the heavy nflverse extra.
-ANALYSIS_IMAGE = _base_image().with_pip_packages("nfl-data-py>=0.3.3")
+#: Analysis + sync. Includes the heavy nflverse extra (polars + pyarrow).
+ANALYSIS_IMAGE = _base_image().with_pip_packages("nflreadpy>=0.1.5")
 
 #: The Streamlit app.
 APP_IMAGE = _base_image().with_pip_packages("streamlit>=1.40")
