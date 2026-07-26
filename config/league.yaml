@@ -1,0 +1,140 @@
+# League configuration.
+#
+# Nothing secret goes in this file — it is committed. Credentials live in `.env`
+# locally and in Union secrets in production.
+#
+# Most of this is discoverable from the Yahoo API once `league_id` is set. The
+# values here act as (a) the bootstrap so the agent can find your league, and
+# (b) an override layer for anything Yahoo reports oddly or doesn't expose.
+# Run `python -m ff_agent.cli sync-league` to print what Yahoo reports so you
+# can confirm these match.
+
+league:
+  # Yahoo game key for the season. "nfl" resolves to the current season;
+  # pin a number (e.g. 449) to freeze on a past season.
+  game_key: nfl
+  # Your league's numeric id — the digits in the Yahoo league URL:
+  # https://football.fantasysports.yahoo.com/f1/<league_id>
+  league_id: "REPLACE_ME"
+  # Your team name or team_key, used to identify "my team" in rosters.
+  # A team_key looks like: 449.l.123456.t.4
+  my_team_key: null
+  my_team_name: "REPLACE_ME"
+
+season:
+  year: 2026
+  regular_season_weeks: 14
+  playoff_start_week: 15
+  championship_week: 17
+  trade_deadline_week: 12
+
+# Roster slots. Position names follow Yahoo's convention.
+# The lineup optimizer treats these as the slots it must fill.
+roster:
+  starters:
+    QB: 1
+    RB: 2
+    WR: 2
+    TE: 1
+    "W/R/T": 1   # FLEX — see flex_eligibility below
+    K: 1
+    DEF: 1
+  bench: 6
+  ir: 2
+  # Which positions may fill each multi-position slot.
+  flex_eligibility:
+    "W/R/T": [RB, WR, TE]
+    "Q/W/R/T": [QB, RB, WR, TE]
+    "W/T": [WR, TE]
+    "R/W": [RB, WR]
+
+# Scoring rules. Only overrides are needed — see ff_agent/analysis/scoring.py
+# for the defaults. Confirm against Yahoo with `sync-league`.
+scoring:
+  passing:
+    yards_per_point: 25.0
+    touchdown: 4.0
+    interception: -1.0
+    two_point: 2.0
+  rushing:
+    yards_per_point: 10.0
+    touchdown: 6.0
+    two_point: 2.0
+  receiving:
+    yards_per_point: 10.0
+    touchdown: 6.0
+    reception: 0.5      # 0 = standard, 0.5 = half-PPR, 1.0 = full PPR
+    two_point: 2.0
+  misc:
+    fumble_lost: -2.0
+  kicking:
+    # Field goals by distance bucket (inclusive lower bound).
+    fg_0_39: 3.0
+    fg_40_49: 4.0
+    fg_50_plus: 5.0
+    fg_missed: 0.0
+    extra_point: 1.0
+  defense:
+    sack: 1.0
+    interception: 2.0
+    fumble_recovery: 2.0
+    touchdown: 6.0
+    safety: 2.0
+    block_kick: 2.0
+    # Points-allowed buckets, evaluated top-down by inclusive upper bound.
+    points_allowed:
+      - { max_points: 0, points: 10.0 }
+      - { max_points: 6, points: 7.0 }
+      - { max_points: 13, points: 4.0 }
+      - { max_points: 20, points: 1.0 }
+      - { max_points: 27, points: 0.0 }
+      - { max_points: 34, points: -1.0 }
+      - { max_points: 999, points: -4.0 }
+
+waivers:
+  # "faab" or "priority"
+  type: faab
+  faab_budget: 100
+  # Day the wire processes, for timing the waiver report. 0=Mon .. 6=Sun
+  process_day: 2
+  min_bid: 0
+
+# Which external providers to use. Any provider can be switched off here and
+# the analysis degrades gracefully rather than failing.
+providers:
+  yahoo:
+    enabled: true
+  nflverse:
+    enabled: true
+    # Seasons of history to pull for trend/usage metrics.
+    lookback_seasons: 2
+  sleeper:
+    enabled: true
+  odds:
+    enabled: true
+    # Requires ODDS_API_KEY. Free tier is capped monthly, so cache hard.
+    sport: americanfootball_nfl
+    regions: us
+    markets: [spreads, totals]
+  weather:
+    enabled: true
+    # Only checked for outdoor stadiums.
+    wind_concern_mph: 15
+
+# Strategy weights. These shift as the season progresses — see
+# ff_agent/analysis/strategy.py. Tune to taste.
+strategy:
+  # 0.0 = pure floor / win-this-week, 1.0 = pure ceiling / upside
+  early_season_upside_weight: 0.65
+  mid_season_upside_weight: 0.45
+  playoff_push_upside_weight: 0.30
+  playoffs_upside_weight: 0.70
+  # Weeks 1..N counted as "early"
+  early_season_through_week: 4
+  # Start prioritizing weekly production from this week on
+  playoff_push_from_week: 11
+
+reporting:
+  timezone: America/New_York
+  # How many past reports to keep addressable from the app.
+  retain_reports: 40

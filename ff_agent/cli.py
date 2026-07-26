@@ -1,0 +1,295 @@
+"""Local CLI, for setup verification and running tools without Union.
+
+    python -m ff_agent.cli doctor              # check config and credentials
+    python -m ff_agent.cli sync-league         # what Yahoo reports about the league
+    python -m ff_agent.cli tools               # list registered tools
+    python -m ff_agent.cli run recommend_lineup
+    python -m ff_agent.cli report waiver_report
+
+Everything here runs entirely locally — no Union connection required — which
+makes it the fastest way to iterate on a tool.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+from typing import Any
+
+
+def _configure_logging(verbose: bool) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(levelname)-8s %(name)s: %(message)s",
+    )
+
+
+# ---------------------------------------------------------------------------
+# doctor
+# ---------------------------------------------------------------------------
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from ff_agent.config import get_league_config, get_secrets
+
+    ok = True
+    print("Configuration")
+    print("-" * 60)
+
+    try:
+        config = get_league_config()
+        print(f"  league.yaml        OK  ({config.league.league_key})")
+        key_note = (
+            f" ({config.league.my_team_key})"
+            if config.league.my_team_key
+            else " (key not set)"
+        )
+        print(f"  my team            {config.league.my_team_name}{key_note}")
+        print(f"  scoring            {len(config.roster.starter_slots)} starting slots, "
+              f"{config.scoring.ppr} PPR")
+        print(f"  providers enabled  {', '.join(config.providers.enabled_names())}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"  league.yaml        FAILED: {exc}")
+        ok = False
+
+    print()
+    print("Credentials")
+    print("-" * 60)
+    secrets = get_secrets()
+    for label, ready, needed_for in (
+        ("Yahoo", secrets.yahoo_ready, "everything — required"),
+        ("Anthropic", secrets.llm_ready, "written explanations and chat"),
+        ("Odds API", secrets.odds_ready, "Vegas lines (optional)"),
+    ):
+        status = "OK " if ready else "MISSING"
+        print(f"  {label:<18} {status}  ({needed_for})")
+        if not ready and label == "Yahoo":
+            ok = False
+
+    if not secrets.yahoo_ready:
+        print()
+        print("  Fix: cp .env.example .env && python scripts/yahoo_auth.py")
+
+    print()
+    print("Tools")
+    print("-" * 60)
+    from ff_agent.tools import registry
+
+    for spec in registry.all():
+        flag = " (experimental)" if spec.experimental else ""
+        print(f"  {spec.name:<22} [{spec.category}]{flag}")
+
+    print()
+    print("READY" if ok else "NOT READY — see above")
+    return 0 if ok else 1
+
+
+# ---------------------------------------------------------------------------
+# sync-league
+# ---------------------------------------------------------------------------
+def cmd_sync_league(args: argparse.Namespace) -> int:
+    """Print what Yahoo reports, to confirm config/league.yaml matches."""
+    from ff_agent.data.yahoo.service import describe_league
+
+    info = asyncio.run(describe_league())
+
+    metadata = info["metadata"]
+    settings = info["settings"]
+
+    print(f"League:   {metadata.get('name')} ({metadata.get('league_key')})")
+    print(f"Season:   {metadata.get('season')}, currently week {metadata.get('current_week')}")
+    print(f"Teams:    {metadata.get('num_teams')}")
+    print(f"Scoring:  {settings.get('scoring_type')}")
+    print(f"Waivers:  {settings.get('waiver_type')}, FAAB={settings.get('uses_faab')}")
+    print(f"Playoffs: start week {settings.get('playoff_start_week')}, "
+          f"{settings.get('num_playoff_teams')} teams")
+    print(f"Trade deadline: {settings.get('trade_end_date')}")
+    print()
+    print("Roster positions (compare against roster.starters in league.yaml):")
+    for rp in settings.get("roster_positions", []):
+        print(f"  {rp['position']:<10} x{rp['count']}")
+    print()
+    print("Teams (set league.my_team_key to yours):")
+    for team in info["teams"]:
+        marker = " <-- detected as yours" if team["is_mine"] else ""
+        print(f"  {team['team_key']:<24} {team['name']}"
+              f"{f' ({team['manager']})' if team['manager'] else ''}{marker}")
+
+    if not any(t["is_mine"] for t in info["teams"]):
+        print()
+        print("WARNING: could not detect your team. Set league.my_team_key above.")
+
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# tools / run
+# ---------------------------------------------------------------------------
+def cmd_tools(args: argparse.Namespace) -> int:
+    from ff_agent.tools import registry
+
+    for spec in registry.all():
+        print(f"{spec.name}  [{spec.category}]"
+              f"{'  (experimental)' if spec.experimental else ''}")
+        print(f"  {spec.description}")
+        schema = spec.params_model.model_json_schema()
+        if properties := schema.get("properties"):
+            print(f"  params: {', '.join(properties)}")
+        print()
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    from ff_agent.tools import registry
+
+    params: dict[str, Any] = json.loads(args.params) if args.params else {}
+
+    async def _run():
+        state = await _load_state(week=args.week)
+        result = await registry.invoke(args.tool, state, params)
+        if args.narrate:
+            from ff_agent.llm import AdvisorLLM
+
+            llm = AdvisorLLM()
+            if llm.available:
+                result.narrative = await llm.narrate(result)
+            else:
+                print("(skipping narration: ANTHROPIC_API_KEY not set)", file=sys.stderr)
+        return result
+
+    result = asyncio.run(_run())
+
+    if args.json:
+        print(result.model_dump_json(indent=2))
+        return 0
+
+    _print_result(result)
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    """Run a full report recipe locally, without Union."""
+    from ff_agent.pipelines.reports import build_report, save_report
+    from ff_agent.pipelines.tasks import REPORT_RECIPES
+    from ff_agent.tools import registry
+
+    recipe = REPORT_RECIPES.get(args.kind)
+    if recipe is None:
+        print(f"Unknown kind '{args.kind}'. Available: {', '.join(sorted(REPORT_RECIPES))}",
+              file=sys.stderr)
+        return 1
+
+    async def _run():
+        state = await _load_state(week=args.week)
+        results = []
+        for tool_name, params in recipe:
+            print(f"Running {tool_name}…", file=sys.stderr)
+            try:
+                results.append(await registry.invoke(tool_name, state, params))
+            except Exception as exc:  # noqa: BLE001
+                print(f"  {tool_name} failed: {exc}", file=sys.stderr)
+
+        report = build_report(args.kind, state.current_week, results)
+
+        if args.narrate:
+            from ff_agent.llm import AdvisorLLM
+
+            llm = AdvisorLLM()
+            if llm.available:
+                print("Writing narrative…", file=sys.stderr)
+                narrative = await llm.write_report(
+                    results, week=state.current_week, kind=args.kind
+                )
+                if results:
+                    results[0].narrative = narrative
+        return report
+
+    report = asyncio.run(_run())
+    path = save_report(report)
+
+    print()
+    print("=" * 70)
+    print(f"{report.kind.replace('_', ' ').title()} — Week {report.week}")
+    print("=" * 70)
+    for result in report.results:
+        if result.narrative:
+            print()
+            print(result.narrative)
+        print()
+        _print_result(result)
+
+    print(f"\nSaved to {path}", file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# shared
+# ---------------------------------------------------------------------------
+async def _load_state(week: int | None = None):
+    from ff_agent.config import get_league_config
+    from ff_agent.data.providers import enrich_league_state
+    from ff_agent.data.yahoo import fetch_league_state
+
+    config = get_league_config()
+    state = await fetch_league_state(config, week=week)
+    return await enrich_league_state(state, config)
+
+
+def _print_result(result) -> None:
+    print(f"--- {result.tool} ---")
+    print(result.summary)
+    for rec in result.recommendations:
+        print()
+        print(f"  {rec.headline}")
+        print(f"  -> {rec.action}")
+        if rec.reasoning:
+            print(f"     {rec.reasoning}")
+        print(f"     confidence: {rec.confidence.value}", end="")
+        if rec.expected_value is not None:
+            print(f", EV: {rec.expected_value:+.1f}")
+        else:
+            print()
+        for risk in rec.risks:
+            print(f"     risk: {risk}")
+    if result.warnings:
+        print()
+        for warning in result.warnings:
+            print(f"  ! {warning}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="ff_agent.cli", description=__doc__)
+    parser.add_argument("-v", "--verbose", action="store_true")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("doctor", help="check config and credentials").set_defaults(func=cmd_doctor)
+    sub.add_parser("sync-league", help="print what Yahoo reports").set_defaults(
+        func=cmd_sync_league
+    )
+    sub.add_parser("tools", help="list registered tools").set_defaults(func=cmd_tools)
+
+    run_parser = sub.add_parser("run", help="run one tool")
+    run_parser.add_argument("tool")
+    run_parser.add_argument("--params", help="JSON object of tool params")
+    run_parser.add_argument("--week", type=int)
+    run_parser.add_argument("--narrate", action="store_true", help="add LLM explanation")
+    run_parser.add_argument("--json", action="store_true", help="raw JSON output")
+    run_parser.set_defaults(func=cmd_run)
+
+    report_parser = sub.add_parser("report", help="run a report recipe locally")
+    report_parser.add_argument(
+        "kind", nargs="?", default="full",
+        help="nightly_sync | waiver_report | lineup_check | final_lineup | full",
+    )
+    report_parser.add_argument("--week", type=int)
+    report_parser.add_argument("--narrate", action="store_true")
+    report_parser.set_defaults(func=cmd_report)
+
+    args = parser.parse_args(argv)
+    _configure_logging(args.verbose)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,55 @@
+# ---------------------------------------------------------------------------
+# SECRETS — never commit these. This repo is public.
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+secrets/
+*.secret
+*.pem
+*.key
+
+# Yahoo OAuth token cache written by scripts/yahoo_auth.py
+.yahoo_token.json
+**/token.json
+
+# Local config that may contain identifiers you'd rather not publish
+config/league.local.yaml
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.python-version
+
+# ---------------------------------------------------------------------------
+# Tooling / caches
+# ---------------------------------------------------------------------------
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.cache/
+data_cache/
+
+# ---------------------------------------------------------------------------
+# Flyte / Union
+# ---------------------------------------------------------------------------
+.flyte/
+_flyte_bundle/
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.DS_Store
+.idea/
+.vscode/
+*.swp

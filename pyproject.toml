@@ -1,0 +1,57 @@
+[project]
+name = "ff-agent"
+version = "0.1.0"
+description = "Advisory-only fantasy football agent for a Yahoo league, running on Union / Flyte 2"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+
+dependencies = [
+    # Orchestration + serving (Union / Flyte 2)
+    "flyte>=2.5.14",
+    # Reasoning layer
+    "anthropic>=0.69",
+    # HTTP + data
+    "httpx>=0.27",
+    "tenacity>=9.0",
+    # Config + domain models
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "pyyaml>=6.0",
+    # Analysis
+    "pandas>=2.2",
+]
+
+[project.optional-dependencies]
+# The Streamlit app image. Kept separate so the analysis image stays lean.
+app = [
+    "streamlit>=1.40",
+]
+# nflverse pulls a large dependency tree (pyarrow); only the data-sync image
+# needs it, and ff_agent/data/providers/nflverse.py imports it lazily.
+nflverse = [
+    "nfl-data-py>=0.3.3",
+]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.7",
+    "respx>=0.21",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ff_agent"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

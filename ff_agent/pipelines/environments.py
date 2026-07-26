@@ -1,0 +1,98 @@
+"""Task environments: images, resources, secrets.
+
+Everything infrastructural lives here so a task file contains only logic. Two
+images because the dependency profiles genuinely differ:
+
+* `ANALYSIS_IMAGE` — adds nfl_data_py (pandas + pyarrow). Big, needed by the
+  sync task only.
+* `APP_IMAGE` — adds streamlit. What the interactive app runs on.
+
+## Secrets
+
+Union secrets are created once from the CLI and mounted as environment variables
+with the same names the code reads locally from `.env` — so `ff_agent.config`
+has exactly one code path::
+
+    flyte create secret ff-yahoo-client-id      --value "..."
+    flyte create secret ff-yahoo-client-secret  --value "..."
+    flyte create secret ff-yahoo-refresh-token  --value "..."
+    flyte create secret ff-anthropic-api-key    --value "..."
+    flyte create secret ff-odds-api-key         --value "..."   # optional
+
+Omit `--value` to be prompted instead, which keeps the secret out of your shell
+history — worth doing for the refresh token.
+"""
+
+from __future__ import annotations
+
+import flyte
+
+# ---------------------------------------------------------------------------
+# Secrets
+# ---------------------------------------------------------------------------
+#: Yahoo + Anthropic. Required for a full run.
+CORE_SECRETS = [
+    flyte.Secret(key="ff-yahoo-client-id", as_env_var="YAHOO_CLIENT_ID"),
+    flyte.Secret(key="ff-yahoo-client-secret", as_env_var="YAHOO_CLIENT_SECRET"),
+    flyte.Secret(key="ff-yahoo-refresh-token", as_env_var="YAHOO_REFRESH_TOKEN"),
+    flyte.Secret(key="ff-anthropic-api-key", as_env_var="ANTHROPIC_API_KEY"),
+]
+
+#: Optional providers. The Odds API degrades gracefully when absent, but the
+#: secret must exist in the project for the task to deploy — create it with an
+#: empty value if you are not using it, or drop this from the list.
+OPTIONAL_SECRETS = [
+    flyte.Secret(key="ff-odds-api-key", as_env_var="ODDS_API_KEY"),
+]
+
+ALL_SECRETS = [*CORE_SECRETS, *OPTIONAL_SECRETS]
+
+
+# ---------------------------------------------------------------------------
+# Images
+# ---------------------------------------------------------------------------
+def _base_image() -> flyte.Image:
+    """Project dependencies from pyproject.toml, built by Union."""
+    return flyte.Image.from_debian_base(python_version=(3, 12)).with_uv_project(
+        "pyproject.toml"
+    )
+
+
+#: Analysis + sync. Includes the heavy nflverse extra.
+ANALYSIS_IMAGE = _base_image().with_pip_packages("nfl-data-py>=0.3.3")
+
+#: The Streamlit app.
+APP_IMAGE = _base_image().with_pip_packages("streamlit>=1.40")
+
+
+# ---------------------------------------------------------------------------
+# Environments
+# ---------------------------------------------------------------------------
+#: Data sync. Network-bound rather than CPU-bound, but nflverse parquet parsing
+#: wants real memory.
+sync_env = flyte.TaskEnvironment(
+    name="ff-sync",
+    image=ANALYSIS_IMAGE,
+    secrets=ALL_SECRETS,
+    resources=flyte.Resources(cpu="1", memory="4Gi"),
+    env_vars={
+        # Keep provider caches on the task's writable layer.
+        "FF_CACHE_DIR": "/tmp/ff-cache",
+        "FF_LOG_LEVEL": "INFO",
+    },
+    # Re-syncing the same week within the hour returns the cached snapshot, which
+    # makes iterating on downstream analysis cheap. `overwrite_cache=True` on a
+    # run forces a fresh pull.
+    cache=flyte.Cache(behavior="auto", version_override="v1"),
+)
+
+#: Analysis and report generation. Lighter, and never cached — a report should
+#: reflect the moment it ran.
+analysis_env = flyte.TaskEnvironment(
+    name="ff-analysis",
+    image=ANALYSIS_IMAGE,
+    secrets=ALL_SECRETS,
+    resources=flyte.Resources(cpu="1", memory="2Gi"),
+    env_vars={"FF_CACHE_DIR": "/tmp/ff-cache", "FF_LOG_LEVEL": "INFO"},
+    cache="disable",
+)
