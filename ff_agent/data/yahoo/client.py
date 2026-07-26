@@ -185,3 +185,12 @@ class YahooClient:
     async def user_leagues(self, game_key: str = "nfl") -> dict[str, Any]:
         """Every league the authenticated user is in. Used to discover league_id."""
         return await self.get(f"users;use_login=1/games;game_keys={game_key}/leagues")
+
+    async def user_teams(self, game_key: str = "nfl") -> dict[str, Any]:
+        """The authenticated user's own team in each league.
+
+        Complements `user_leagues`: a team_key embeds its league key
+        (`461.l.123456.t.4`), so this yields both halves of the bootstrap config
+        in one call.
+        """
+        return await self.get(f"users;use_login=1/games;game_keys={game_key}/teams")

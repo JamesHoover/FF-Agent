@@ -88,9 +88,64 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # sync-league
 # ---------------------------------------------------------------------------
+def cmd_discover(args: argparse.Namespace) -> int:
+    """List the user's leagues so config/league.yaml can be filled in.
+
+    Requires credentials only — not a valid league_id — because this is the step
+    that tells you what the league_id is.
+    """
+    from ff_agent.data.yahoo.service import discover_leagues
+
+    leagues = asyncio.run(discover_leagues(args.game_key))
+
+    if not leagues:
+        print(
+            f"No {args.game_key.upper()} leagues found for this Yahoo account.\n"
+            f"If you play in a past season, try: --game-key nfl (current) or a "
+            f"numeric game key such as 449.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"Found {len(leagues)} league(s):\n")
+    for league in leagues:
+        print(f"  {league.get('name')}")
+        print(f"    league_id:    {league.get('league_id')}")
+        print(f"    season:       {league.get('season')}  (week {league.get('current_week')})")
+        print(f"    teams:        {league.get('num_teams')}")
+        if league.get("team_key"):
+            print(f"    my_team_key:  {league['team_key']}")
+            print(f"    my_team_name: {league['team_name']}")
+        print()
+
+    # Emit a paste-ready block for the most likely choice.
+    primary = leagues[0]
+    print("Paste into config/league.yaml under `league:`\n")
+    print(f"  game_key: {primary.get('game_key', 'nfl')}")
+    print(f'  league_id: "{primary.get("league_id")}"')
+    if primary.get("team_key"):
+        print(f'  my_team_key: "{primary["team_key"]}"')
+        print(f'  my_team_name: "{primary["team_name"]}"')
+    if len(leagues) > 1:
+        print("\n(Showing the first league — pick whichever is yours from the list above.)")
+    return 0
+
+
 def cmd_sync_league(args: argparse.Namespace) -> int:
     """Print what Yahoo reports, to confirm config/league.yaml matches."""
+    from ff_agent.config import get_league_config
     from ff_agent.data.yahoo.service import describe_league
+
+    # Bootstrap: without a real league_id there is nothing to describe, so fall
+    # through to discovery rather than failing on a config the user cannot fill
+    # in yet.
+    try:
+        get_league_config()
+    except Exception as exc:  # noqa: BLE001
+        print(f"config/league.yaml is not usable yet ({exc}).\n", file=sys.stderr)
+        print("Running discovery instead to find your league:\n", file=sys.stderr)
+        args.game_key = getattr(args, "game_key", "nfl")
+        return cmd_discover(args)
 
     info = asyncio.run(describe_league())
 
@@ -264,9 +319,16 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", help="check config and credentials").set_defaults(func=cmd_doctor)
-    sub.add_parser("sync-league", help="print what Yahoo reports").set_defaults(
-        func=cmd_sync_league
+
+    discover_parser = sub.add_parser(
+        "discover", help="list your Yahoo leagues (needs credentials only)"
     )
+    discover_parser.add_argument("--game-key", default="nfl")
+    discover_parser.set_defaults(func=cmd_discover)
+
+    sync_parser = sub.add_parser("sync-league", help="print what Yahoo reports")
+    sync_parser.add_argument("--game-key", default="nfl")
+    sync_parser.set_defaults(func=cmd_sync_league)
     sub.add_parser("tools", help="list registered tools").set_defaults(func=cmd_tools)
 
     run_parser = sub.add_parser("run", help="run one tool")

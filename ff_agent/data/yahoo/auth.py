@@ -31,6 +31,19 @@ DEFAULT_REDIRECT_URI = "https://localhost:8080"
 #: Refresh a little early so a long task never trips over expiry mid-run.
 EXPIRY_SKEW_SECONDS = 120
 
+#: Fantasy Sports read scope.
+#:
+#: Yahoo's current "Create Application" form no longer lists Fantasy Sports under
+#: API Permissions, so a freshly created app can authenticate successfully and
+#: still be refused by the Fantasy endpoints with:
+#:
+#:     oauth_problem="additional_authorization_required"
+#:
+#: Requesting the scope explicitly at consent time is the fix. `fspt-r` is
+#: read-only by construction — there is a `fspt-w` for write access that this
+#: project has no reason to ever request.
+FANTASY_READ_SCOPE = "fspt-r"
+
 
 class YahooAuthError(RuntimeError):
     """Raised when a token cannot be obtained or refreshed."""
@@ -115,8 +128,18 @@ class YahooAuth:
         return AccessToken(value=token, expires_at=time.time() + expires_in)
 
 
-def build_authorize_url(client_id: str, redirect_uri: str = DEFAULT_REDIRECT_URI) -> str:
-    """The consent URL for the one-time interactive authorization."""
+def build_authorize_url(
+    client_id: str,
+    redirect_uri: str = DEFAULT_REDIRECT_URI,
+    *,
+    scope: str | None = FANTASY_READ_SCOPE,
+) -> str:
+    """The consent URL for the one-time interactive authorization.
+
+    `scope` defaults to Fantasy read access. Pass `scope=None` to omit it, which
+    is worth trying if Yahoo rejects the scope outright — some apps are granted
+    Fantasy access via their registered permissions instead.
+    """
     from urllib.parse import urlencode
 
     params = {
@@ -125,6 +148,8 @@ def build_authorize_url(client_id: str, redirect_uri: str = DEFAULT_REDIRECT_URI
         "response_type": "code",
         "language": "en-us",
     }
+    if scope:
+        params["scope"] = scope
     return f"{AUTHORIZE_URL}?{urlencode(params)}"
 
 

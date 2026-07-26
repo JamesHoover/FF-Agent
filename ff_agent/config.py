@@ -52,6 +52,21 @@ class Secrets(BaseSettings):
 
     odds_api_key: SecretStr | None = None
 
+    @field_validator("*", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: Any) -> Any:
+        """Treat an empty or whitespace-only value as absent.
+
+        `.env.example` ships keys with no value, and a Union secret created with
+        `--value ""` is a legitimate way to satisfy a task's secret requirement
+        for an unused provider. Both arrive here as `""`, which is *not* None —
+        so without this, `llm_ready` reports True and the client fails later with
+        an opaque 401 instead of the actionable "key not set" message.
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     def missing(self, *names: str) -> list[str]:
         """Return which of `names` are unset, for actionable error messages."""
         return [n for n in names if getattr(self, n, None) is None]

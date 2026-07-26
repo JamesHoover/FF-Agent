@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ff_agent.data.yahoo.auth import (  # noqa: E402
     DEFAULT_REDIRECT_URI,
+    FANTASY_READ_SCOPE,
     build_authorize_url,
     exchange_code_for_tokens,
 )
@@ -52,7 +53,16 @@ def main() -> int:
         print("Client Secret is required.", file=sys.stderr)
         return 1
 
-    authorize_url = build_authorize_url(client_id)
+    # Yahoo's create-app form no longer offers a Fantasy Sports permission, so
+    # request the read scope explicitly. `--no-scope` is the escape hatch if
+    # Yahoo rejects it.
+    scope = None if "--no-scope" in sys.argv else FANTASY_READ_SCOPE
+    authorize_url = build_authorize_url(client_id, scope=scope)
+    print()
+    if scope:
+        print(f"Requesting scope: {scope} (read-only Fantasy access)")
+    else:
+        print("Requesting no explicit scope (--no-scope)")
     print()
     print("Open this URL and approve access:")
     print()

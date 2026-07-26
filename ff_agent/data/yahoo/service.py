@@ -161,6 +161,55 @@ async def _capture(coro, label: str, warnings: list[str]):
         return None
 
 
+async def discover_leagues(game_key: str = "nfl") -> list[dict]:
+    """List the authenticated user's leagues and their own team in each.
+
+    This is the bootstrap step, and it deliberately takes **no config**: you need
+    it precisely when `config/league.yaml` is still unfilled, so requiring a
+    valid `league_id` here would be circular.
+
+    Returns one entry per league with everything needed to fill in the config.
+    """
+    async with YahooClient() as yahoo:
+        leagues_payload = await yahoo.user_leagues(game_key)
+        teams_payload = await yahoo.user_teams(game_key)
+
+    # Map league_key -> the user's team in it. A team_key is
+    # "<game>.l.<league>.t.<team>", so the league key is its first three parts.
+    my_teams: dict[str, dict[str, str]] = {}
+    for node in parse.iter_collection(teams_payload, "teams"):
+        scalars = parse.flatten_scalars(node)
+        team_key = str(scalars.get("team_key", ""))
+        parts = team_key.split(".")
+        if len(parts) >= 3:
+            my_teams[".".join(parts[:3])] = {
+                "team_key": team_key,
+                "team_name": str(scalars.get("name", "")),
+            }
+
+    discovered: list[dict] = []
+    for node in parse.iter_collection(leagues_payload, "leagues"):
+        metadata = parse.parse_league_metadata(node)
+        league_key = metadata.get("league_key")
+        if not league_key:
+            continue
+
+        # league_id is the segment after ".l." — the value config/league.yaml wants.
+        parts = str(league_key).split(".")
+        league_id = parts[2] if len(parts) >= 3 else None
+
+        discovered.append(
+            {
+                **metadata,
+                "league_id": league_id,
+                "game_key": parts[0] if parts else game_key,
+                **my_teams.get(str(league_key), {}),
+            }
+        )
+
+    return discovered
+
+
 async def describe_league(config: LeagueConfig | None = None) -> dict:
     """Fetch settings + metadata for confirming config/league.yaml.
 
