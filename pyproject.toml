@@ -22,7 +22,8 @@ dependencies = [
 [project.optional-dependencies]
 # The Streamlit app image. Kept separate so the analysis image stays lean.
 app = [
-    "streamlit>=1.40",
+    # >=1.60 for the `width=` parameter that replaced `use_container_width`.
+    "streamlit>=1.60",
 ]
 # nflverse pulls a large dependency tree (polars + pyarrow); only the data-sync
 # image needs it, and ff_agent/data/providers/nflverse.py imports it lazily.

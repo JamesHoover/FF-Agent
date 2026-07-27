@@ -156,26 +156,26 @@ def render_result(result: ToolResult) -> None:
     detail = result.detail
     if lineup := detail.get("lineup"):
         st.markdown("##### Recommended lineup")
-        st.dataframe(lineup, use_container_width=True, hide_index=True)
+        st.dataframe(lineup, width="stretch", hide_index=True)
         if bench := detail.get("bench"):
             with st.expander("Bench"):
-                st.dataframe(bench, use_container_width=True, hide_index=True)
+                st.dataframe(bench, width="stretch", hide_index=True)
 
     if ranked := detail.get("ranked"):
         st.markdown("##### All candidates evaluated")
-        st.dataframe(ranked, use_container_width=True, hide_index=True)
+        st.dataframe(ranked, width="stretch", hide_index=True)
 
     if players := detail.get("players"):
         st.markdown("##### Comparison")
-        st.dataframe(players, use_container_width=True, hide_index=True)
+        st.dataframe(players, width="stretch", hide_index=True)
 
     if lineup := detail.get("their_likely_lineup"):
         st.markdown("##### Their likely lineup")
-        st.dataframe(lineup, use_container_width=True, hide_index=True)
+        st.dataframe(lineup, width="stretch", hide_index=True)
 
     if standings := detail.get("standings"):
         st.markdown("##### Standings")
-        st.dataframe(standings, use_container_width=True, hide_index=True)
+        st.dataframe(standings, width="stretch", hide_index=True)
 
     if result.warnings:
         with st.expander(f"⚠️ {len(result.warnings)} data caveat(s)"):
@@ -433,7 +433,7 @@ def main() -> None:
         )
         st.divider()
 
-        if st.button("🔄 Refresh league data", use_container_width=True):
+        if st.button("🔄 Refresh league data", width="stretch"):
             st.session_state["refresh_nonce"] = st.session_state.get("refresh_nonce", 0) + 1
             reset_caches()
             st.cache_data.clear()
