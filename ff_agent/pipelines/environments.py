@@ -30,19 +30,39 @@ import flyte
 # ---------------------------------------------------------------------------
 # Secrets
 # ---------------------------------------------------------------------------
-#: Yahoo + Anthropic. Required for a full run.
+# A secret listed here must exist in the project or deployment fails, so this
+# list is deliberately the *minimum* needed to run. Optional providers are
+# commented out rather than declared-and-empty: an unused credential should not
+# be a deployment prerequisite.
+#
+# Create these once per project:
+#
+#   flyte create secret ff-yahoo-client-id     --value "..."
+#   flyte create secret ff-yahoo-client-secret          # prompts; stays out of shell history
+#   flyte create secret ff-yahoo-refresh-token          # prompts
+#
+#: Yahoo. Required — without it there is no league data.
 CORE_SECRETS = [
     flyte.Secret(key="ff-yahoo-client-id", as_env_var="YAHOO_CLIENT_ID"),
     flyte.Secret(key="ff-yahoo-client-secret", as_env_var="YAHOO_CLIENT_SECRET"),
     flyte.Secret(key="ff-yahoo-refresh-token", as_env_var="YAHOO_REFRESH_TOKEN"),
-    flyte.Secret(key="ff-anthropic-api-key", as_env_var="ANTHROPIC_API_KEY"),
 ]
 
-#: Optional providers. The Odds API degrades gracefully when absent, but the
-#: secret must exist in the project for the task to deploy — create it with an
-#: empty value if you are not using it, or drop this from the list.
-OPTIONAL_SECRETS = [
-    flyte.Secret(key="ff-odds-api-key", as_env_var="ODDS_API_KEY"),
+#: Optional providers, each disabled until you have the credential.
+#:
+#: To enable the written explanations and chat:
+#:   1. flyte create secret ff-anthropic-api-key   # prompts for the value
+#:   2. uncomment the Secret below
+#:   3. redeploy
+#:
+#: Same pattern for The Odds API (`ff-odds-api-key` -> ODDS_API_KEY), which adds
+#: Vegas totals for game-script reasoning.
+#:
+#: `ff_agent.config` treats a blank value as unset, so a secret created empty is
+#: equivalent to one that does not exist — the provider simply stays off.
+OPTIONAL_SECRETS: list[flyte.Secret] = [
+    # flyte.Secret(key="ff-anthropic-api-key", as_env_var="ANTHROPIC_API_KEY"),
+    # flyte.Secret(key="ff-odds-api-key", as_env_var="ODDS_API_KEY"),
 ]
 
 ALL_SECRETS = [*CORE_SECRETS, *OPTIONAL_SECRETS]
