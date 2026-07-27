@@ -22,6 +22,8 @@ the right trade — set `replicas=(1, 1)` below if you would rather it stay warm
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import flyte
 import flyte.app
 
@@ -29,6 +31,14 @@ from ff_agent.config import REPO_ROOT
 from ff_agent.pipelines.environments import ALL_SECRETS, APP_IMAGE
 
 PORT = 8080
+
+#: How long the app sits idle before scaling to zero.
+#:
+#: Cold start is roughly 30s, and usage here is bursty — open it Sunday morning,
+#: run three tools over ten minutes, close the tab. Too short and you eat a cold
+#: start between tool runs; too long and an abandoned tab holds a replica all
+#: afternoon. Fifteen minutes covers a realistic session with margin.
+SCALEDOWN_AFTER = timedelta(minutes=15)
 
 #: Files to ship into the app container.
 #:
@@ -52,7 +62,13 @@ app_env = flyte.app.AppEnvironment(
     resources=flyte.Resources(cpu="1", memory="2Gi"),
     port=PORT,
     # Scale to zero when idle; one replica is plenty for a single manager.
-    scaling=flyte.app.Scaling(replicas=(0, 1)),
+    scaling=flyte.app.Scaling(
+        replicas=(0, 1),
+        # Idle for this long → scale to zero. Long enough that a browsing session
+        # doesn't hit a cold start mid-use; short enough that leaving the tab open
+        # doesn't hold a replica all afternoon.
+        scaledown_after=SCALEDOWN_AFTER,
+    ),
     # Union's auth sits in front of the app. Leave this on — the app exposes
     # your league data and can spend Anthropic credits.
     requires_auth=True,
