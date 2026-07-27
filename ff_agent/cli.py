@@ -46,6 +46,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             else " (key not set)"
         )
         print(f"  my team            {config.league.my_team_name}{key_note}")
+        if (
+            config.league.my_team_key is None
+            and config.league.my_team_name.strip().upper().startswith("REPLACE_ME")
+        ):
+            # Not fatal: the demo league sets ownership itself, and you cannot
+            # look up your team_key until Yahoo access works. But every tool
+            # needs it against a real league, so say so now rather than at
+            # "Could not identify your team" time.
+            print("                     ^ not set — tools cannot identify your team on a")
+            print("                       real league. Run `sync-league` once Yahoo works.")
         print(f"  scoring            {len(config.roster.starter_slots)} starting slots, "
               f"{config.scoring.ppr} PPR")
         print(f"  providers enabled  {', '.join(config.providers.enabled_names())}")

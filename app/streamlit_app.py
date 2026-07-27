@@ -24,6 +24,7 @@ import streamlit as st
 from ff_agent.config import get_league_config, get_secrets, reset_caches
 from ff_agent.models import Confidence, LeagueState, Recommendation, ToolResult
 from ff_agent.tools import registry
+from ff_agent.tools.forms import FieldKind, FieldSpec, describe_params
 
 logging.basicConfig(level=logging.INFO)
 
@@ -191,26 +192,18 @@ def render_result(result: ToolResult) -> None:
 def render_tool_form(spec, state: LeagueState) -> None:
     """Generate an input form from the tool's Pydantic params model.
 
-    This is why a new tool needs no UI work: the schema drives the widgets.
+    This is why a new tool needs no UI work: the schema drives the widgets. The
+    schema interpretation itself lives in `ff_agent.tools.forms` so it can be
+    tested without a Streamlit runtime.
     """
-    schema = spec.params_model.model_json_schema()
-    properties: dict[str, Any] = schema.get("properties", {})
-    required = set(schema.get("required", []))
-
     values: dict[str, Any] = {}
     with st.form(key=f"form-{spec.name}"):
         st.caption(spec.description)
 
-        for field_name, field_schema in properties.items():
-            label = field_name.replace("_", " ").title()
-            help_text = field_schema.get("description")
-            widget_key = f"{spec.name}-{field_name}"
-
-            value = _render_field(
-                field_name, field_schema, label, help_text, widget_key, state, required
-            )
+        for field in describe_params(spec.params_model):
+            value = _render_field(field, f"{spec.name}-{field.name}", state)
             if value not in (None, "", []):
-                values[field_name] = value
+                values[field.name] = value
 
         submitted = st.form_submit_button("Run analysis", type="primary")
 
@@ -233,75 +226,64 @@ def render_tool_form(spec, state: LeagueState) -> None:
         render_result(ToolResult.model_validate(cached))
 
 
-def _render_field(
-    field_name: str,
-    field_schema: dict,
-    label: str,
-    help_text: str | None,
-    key: str,
-    state: LeagueState,
-    required: set[str],
-) -> Any:
-    """Map one JSON-schema property to a Streamlit widget."""
-    # Enums become selectboxes.
-    enum_values = field_schema.get("enum")
-    if not enum_values:
-        for variant in field_schema.get("anyOf", []):
-            if "enum" in variant:
-                enum_values = variant["enum"]
-                break
-    if enum_values:
-        options = list(enum_values)
-        if field_name not in required:
-            options = ["(default)", *options]
-        chosen = st.selectbox(label, options, help=help_text, key=key)
-        return None if chosen == "(default)" else chosen
+#: Shown as the "leave unset" choice for optional enum fields.
+UNSET = "(default)"
 
-    schema_type = field_schema.get("type")
-    if schema_type is None:
-        # Optional fields arrive as anyOf[type, null].
-        types = [v.get("type") for v in field_schema.get("anyOf", []) if v.get("type")]
-        schema_type = next((t for t in types if t != "null"), "string")
 
-    if schema_type == "boolean":
+def _render_field(field: FieldSpec, key: str, state: LeagueState) -> Any:
+    """Render one FieldSpec as a Streamlit widget and return its value."""
+    if field.kind is FieldKind.ENUM:
+        options = [UNSET, *field.options] if field.optional_enum else list(field.options)
+        chosen = st.selectbox(field.label, options, help=field.description, key=key)
+        return None if chosen == UNSET else chosen
+
+    if field.kind is FieldKind.BOOLEAN:
         return st.checkbox(
-            label,
-            value=bool(field_schema.get("default", True)),
-            help=help_text,
+            field.label,
+            value=bool(field.default) if field.default is not None else True,
+            help=field.description,
             key=key,
         )
 
-    if schema_type == "integer":
-        default = field_schema.get("default")
+    if field.kind is FieldKind.INTEGER:
+        # `week` is the one field whose sensible default comes from the data
+        # rather than the schema.
+        fallback = state.current_week if field.name == "week" else 1
         return st.number_input(
-            label,
-            min_value=field_schema.get("minimum", 0),
-            max_value=field_schema.get("maximum", 25) if field_name != "week" else 18,
-            value=(
-                default
-                if default is not None
-                else (state.current_week if field_name == "week" else 1)
-            ),
+            field.label,
+            min_value=int(field.minimum) if field.minimum is not None else 0,
+            max_value=int(field.maximum) if field.maximum is not None else 25,
+            value=int(field.default) if field.default is not None else int(fallback),
             step=1,
-            help=help_text,
+            help=field.description,
             key=key,
         )
 
-    if schema_type == "number":
+    if field.kind is FieldKind.NUMBER:
         return st.number_input(
-            label, value=float(field_schema.get("default", 0.0)), help=help_text, key=key
+            field.label,
+            value=float(field.default) if field.default is not None else 0.0,
+            help=field.description,
+            key=key,
         )
 
-    if schema_type == "array":
+    if field.kind is FieldKind.ARRAY:
         # The player-list case: a multiselect over everyone we know about beats
         # free text, because it removes the name-matching failure mode entirely.
         roster_names = sorted(
             {p.name for t in state.teams for p in t.players}
             | {p.name for p in state.free_agents}
         )
-        return st.multiselect(label, roster_names, help=help_text, key=key)
+        return st.multiselect(field.label, roster_names, help=field.description, key=key)
 
-    return st.text_input(label, value=str(field_schema.get("default", "")), help=help_text, key=key)
+    # A None default must render as an empty box, not the literal string "None"
+    # — which would then be submitted and fail validation.
+    return st.text_input(
+        field.label,
+        value="" if field.default is None else str(field.default),
+        help=field.description,
+        key=key,
+    )
 
 
 def _narrate(result: ToolResult) -> str | None:
@@ -489,9 +471,29 @@ def main() -> None:
     try:
         state = get_state(demo=demo)
     except Exception as exc:  # noqa: BLE001
-        st.error(f"Could not load league data: {exc}")
-        st.exception(exc)
-        st.stop()
+        if demo:
+            # Nothing to fall back to; the demo builder itself failed.
+            st.error(f"Could not build the demo league: {exc}")
+            st.exception(exc)
+            st.stop()
+
+        # Having credentials is not the same as having working access — Yahoo
+        # gates the Fantasy API behind a separate approval, so a configured app
+        # can still be refused. Fall back rather than dead-ending on an error the
+        # user cannot act on from here.
+        st.error(
+            "**Could not load your Yahoo league.** Showing the demo league "
+            f"instead.\n\n`{exc}`"
+        )
+        if "additional_authorization_required" in str(exc):
+            st.info(
+                "Yahoo returned `additional_authorization_required`. That means the "
+                "Fantasy Sports API has not been approved for your developer "
+                "account — apply at https://sports.yahoo.com/developer/ . Your "
+                "credentials themselves are fine."
+            )
+        demo = True
+        state = get_state(demo=True)
 
     with st.sidebar:
         st.divider()
