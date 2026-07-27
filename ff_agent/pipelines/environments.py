@@ -82,7 +82,9 @@ def _base_image() -> flyte.Image:
 ANALYSIS_IMAGE = _base_image().with_pip_packages("nflreadpy>=0.1.5")
 
 #: The Streamlit app.
-APP_IMAGE = _base_image().with_pip_packages("streamlit>=1.40")
+#: Keep in step with the `app` extra in pyproject.toml — >=1.60 for the `width`
+#: parameter that replaced `use_container_width`.
+APP_IMAGE = _base_image().with_pip_packages("streamlit>=1.60")
 
 
 # ---------------------------------------------------------------------------

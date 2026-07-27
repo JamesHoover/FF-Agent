@@ -7,7 +7,7 @@ Two ways to interact:
   up here automatically with no UI code.
 * **Chat** — free-form questions. Claude picks and calls the tools.
 
-Deployed as a Union app; see `app/app.py`. Run locally with:
+Deployed as a Union app; see `app/union_app.py`. Run locally with:
 
     streamlit run app/streamlit_app.py
 """

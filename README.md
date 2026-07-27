@@ -146,11 +146,11 @@ flyte --project ff-agent --domain development deploy ff_agent/pipelines/tasks.py
 ### Deploy the app
 
 ```bash
-flyte --project ff-agent --domain development serve app/app.py
+flyte --project ff-agent --domain development serve app/union_app.py
 ```
 
 The app scales to zero — free while idle, ~30s cold start. Set
-`Scaling(replicas=(1, 1))` in `app/app.py` to keep it warm.
+`Scaling(replicas=(1, 1))` in `app/union_app.py` to keep it warm.
 
 ## Schedule
 
