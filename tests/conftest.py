@@ -77,6 +77,26 @@ providers:
 """
 
 
+@pytest.fixture(autouse=True)
+def _isolate_from_real_dotenv(monkeypatch):
+    """Stop the developer's real `.env` from leaking into tests.
+
+    `LeagueIdentityEnv` and `Secrets` read `REPO_ROOT/.env` through
+    pydantic-settings, so without this a machine with `FF_LEAGUE_ID` set would
+    silently override the fixture league id — and the suite would pass or fail
+    depending on whose laptop it ran on. Clearing the env vars alone is not
+    enough; the file itself has to be detached.
+    """
+    from ff_agent.config import LeagueIdentityEnv, Secrets
+
+    for model in (LeagueIdentityEnv, Secrets):
+        monkeypatch.setattr(
+            model, "model_config", {**model.model_config, "env_file": None}
+        )
+    for var in ("FF_LEAGUE_ID", "FF_MY_TEAM_KEY", "FF_MY_TEAM_NAME", "FF_GAME_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.fixture
 def league_config(tmp_path, monkeypatch) -> LeagueConfig:
     """A config with every external provider disabled."""

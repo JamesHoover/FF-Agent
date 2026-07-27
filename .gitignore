@@ -13,7 +13,9 @@ secrets/
 .yahoo_token.json
 **/token.json
 
-# Local config that may contain identifiers you'd rather not publish
+# Local config that may contain identifiers you'd rather not publish.
+# The committed config/league.yaml holds placeholders; real values come from
+# .env, from Union secrets, or from this file.
 config/league.local.yaml
 
 # ---------------------------------------------------------------------------
@@ -53,3 +55,8 @@ _flyte_bundle/
 .idea/
 .vscode/
 *.swp
+
+# Per-machine agent settings (tool permissions, local overrides). Was covered
+# only by a global gitignore, which does not travel with a clone — so a
+# collaborator or a second machine would have committed it.
+.claude/

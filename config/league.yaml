@@ -3,21 +3,27 @@
 # Nothing secret goes in this file — it is committed. Credentials live in `.env`
 # locally and in Union secrets in production.
 #
-# Most of this is discoverable from the Yahoo API once `league_id` is set. The
-# values here act as (a) the bootstrap so the agent can find your league, and
-# (b) an override layer for anything Yahoo reports oddly or doesn't expose.
-# Run `python -m ff_agent.cli sync-league` to print what Yahoo reports so you
-# can confirm these match.
+# Most of this is discoverable from the Yahoo API. Run
+# `python -m ff_agent.cli sync-league` to print what Yahoo reports so you can
+# confirm these match.
 
+# The three identifying values below are deliberately placeholders: this file is
+# committed to a public repo. They are not secret — reading the league still
+# requires your OAuth token — but they point at you, so they live outside it.
+#
+# Set them in `.env` locally, or as Union secrets in production:
+#
+#   FF_LEAGUE_ID     digits from https://football.fantasysports.yahoo.com/f1/<id>
+#   FF_MY_TEAM_KEY   e.g. 449.l.123456.t.4   (printed by `cli sync-league`)
+#   FF_MY_TEAM_NAME  your team's display name
+#
+# `config/league.local.yaml` is gitignored and overrides this file too, if you
+# would rather keep them in YAML than in the environment.
 league:
   # Yahoo game key for the season. "nfl" resolves to the current season;
-  # pin a number (e.g. 449) to freeze on a past season.
+  # pin a number (e.g. 449) to freeze on a past season. Override: FF_GAME_KEY
   game_key: nfl
-  # Your league's numeric id — the digits in the Yahoo league URL:
-  # https://football.fantasysports.yahoo.com/f1/<league_id>
   league_id: "REPLACE_ME"
-  # Your team name or team_key, used to identify "my team" in rosters.
-  # A team_key looks like: 449.l.123456.t.4
   my_team_key: null
   my_team_name: "REPLACE_ME"
 

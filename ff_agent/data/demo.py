@@ -27,7 +27,7 @@ from __future__ import annotations
 import random
 from datetime import UTC, datetime, timedelta
 
-from ff_agent.config import LeagueConfig, get_league_config
+from ff_agent.config import LeagueConfig
 from ff_agent.data.identity import normalize_name
 from ff_agent.models import (
     FantasyTeam,
@@ -178,6 +178,30 @@ DEMO_WARNING = (
 )
 
 
+#: Synthetic league identity. The demo needs the *scoring and roster shape* from
+#: config/league.yaml, but has no real league to point at — and requiring one
+#: would defeat the purpose, since demo mode exists precisely for the case where
+#: nothing is configured yet.
+DEMO_IDENTITY = {
+    "league": {
+        "league_id": "000000",
+        "my_team_key": "demo.l.000000.t.1",
+        "my_team_name": "The Replacements",
+        "game_key": "demo",
+    }
+}
+
+
+def demo_config() -> LeagueConfig:
+    """League config for the demo, with a synthetic identity substituted in.
+
+    Real scoring, roster slots, and season dates; fake league id. So the demo
+    reflects *your* league's rules — half-PPR, your flex setup — while needing no
+    credentials or configuration at all.
+    """
+    return LeagueConfig.load(overrides=DEMO_IDENTITY)
+
+
 def build_demo_state(
     week: int = 9,
     *,
@@ -192,7 +216,7 @@ def build_demo_state(
     every tool has something real to say. A perfectly optimized roster would
     exercise none of the interesting code paths.
     """
-    cfg = config or get_league_config()
+    cfg = config or demo_config()
     rng = random.Random(seed)
 
     pool = _build_players(rng)

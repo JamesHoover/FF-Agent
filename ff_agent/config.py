@@ -87,7 +87,47 @@ class Secrets(BaseSettings):
 # ---------------------------------------------------------------------------
 # League config
 # ---------------------------------------------------------------------------
+class LeagueIdentityEnv(BaseSettings):
+    """The league-identity layer, sourced the same way credentials are.
+
+    Deliberately a `BaseSettings` rather than raw `os.getenv`: pydantic-settings
+    reads `.env`, and a bare `os.getenv` does not — nothing loads `.env` into the
+    process environment. Reading these two layers by different mechanisms is how
+    you get a value that works in a container and silently does nothing locally.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=(REPO_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        env_prefix="FF_",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    league_id: str | None = None
+    my_team_key: str | None = None
+    my_team_name: str | None = None
+    game_key: str | None = None
+
+    def as_overrides(self) -> dict[str, str]:
+        """Only the fields actually set, so blanks never shadow another layer."""
+        return {
+            key: value.strip()
+            for key, value in self.model_dump().items()
+            if isinstance(value, str) and value.strip()
+        }
+
+
 class LeagueIdentity(BaseModel):
+    """Which league and team this agent advises.
+
+    None of this is secret — reading the league still requires your OAuth token —
+    but it *is* identifying, and `config/league.yaml` is committed to a public
+    repo. So these three fields are sourced from the environment
+    (`FF_LEAGUE_ID`, `FF_MY_TEAM_KEY`, `FF_MY_TEAM_NAME`) when set, and the
+    committed YAML holds placeholders. See `LeagueConfig.load`.
+    """
+
     game_key: str = "nfl"
     league_id: str
     my_team_key: str | None = None
@@ -103,8 +143,10 @@ class LeagueIdentity(BaseModel):
     def _reject_placeholder(cls, v: str) -> str:
         if v.strip().upper().startswith("REPLACE_ME"):
             raise ValueError(
-                "config/league.yaml still has the placeholder league_id. Set it to the "
-                "digits from your Yahoo league URL."
+                "No league id configured. Set FF_LEAGUE_ID in .env (locally) or as a "
+                "Union secret (in production) to the digits from your Yahoo league URL: "
+                "https://football.fantasysports.yahoo.com/f1/<league_id>. "
+                "Alternatively put it in config/league.local.yaml, which is gitignored."
             )
         return v
 
@@ -250,7 +292,32 @@ class LeagueConfig(BaseModel):
     reporting: ReportingConfig = Field(default_factory=ReportingConfig)
 
     @classmethod
-    def load(cls, path: str | Path | None = None) -> LeagueConfig:
+    def load(
+        cls,
+        path: str | Path | None = None,
+        *,
+        overrides: dict[str, Any] | None = None,
+    ) -> LeagueConfig:
+        """Load config from YAML, then apply the local and environment layers.
+
+        Four layers, each overriding the last:
+
+        1. ``config/league.yaml`` — committed. Scoring, roster shape, strategy:
+           everything that describes *how the league works* and is safe to
+           publish.
+        2. ``config/league.local.yaml`` — gitignored, optional. Any subset of the
+           same structure. This is the convenient place for private values when
+           working locally.
+        3. Environment / ``.env`` — ``FF_LEAGUE_ID``, ``FF_MY_TEAM_KEY``,
+           ``FF_MY_TEAM_NAME``, ``FF_GAME_KEY``. The layer that works in a
+           container, where there is no local file to mount.
+        4. ``overrides`` — an explicit dict from the caller. Used by the demo
+           league, which needs the scoring and roster shape from the YAML but has
+           no real league identity to supply.
+
+        The split exists because this repo is public: the identifying values are
+        not secret, but they do not belong in a committed file.
+        """
         resolved = Path(path or os.getenv("FF_LEAGUE_CONFIG") or DEFAULT_LEAGUE_CONFIG)
         if not resolved.exists():
             raise FileNotFoundError(
@@ -258,7 +325,32 @@ class LeagueConfig(BaseModel):
                 f"FF_LEAGUE_CONFIG, or pass an explicit path."
             )
         raw: dict[str, Any] = yaml.safe_load(resolved.read_text()) or {}
+
+        local = resolved.with_name(f"{resolved.stem}.local{resolved.suffix}")
+        if local.exists():
+            raw = _deep_merge(raw, yaml.safe_load(local.read_text()) or {})
+
+        raw.setdefault("league", {}).update(LeagueIdentityEnv().as_overrides())
+
+        if overrides:
+            raw = _deep_merge(raw, overrides)
+
         return cls.model_validate(raw)
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge `override` into `base`, returning a new dict.
+
+    Nested rather than top-level so a local file can override just
+    `league.league_id` without having to restate the whole `league` block.
+    """
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
 
 
 # ---------------------------------------------------------------------------
