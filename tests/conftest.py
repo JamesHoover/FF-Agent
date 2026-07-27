@@ -93,6 +93,11 @@ def league_config(tmp_path, monkeypatch) -> LeagueConfig:
     reset_caches()
 
 
+#: Games played in the fixture season-to-date. Used to back-derive season_points
+#: from a desired per-game projection.
+FIXTURE_GAMES_PLAYED = 8
+
+
 def make_player(
     name: str,
     position: Position,
@@ -107,7 +112,17 @@ def make_player(
     percent_owned: float | None = None,
     season_points: float | None = None,
 ) -> Player:
-    """Build a projected player. Defaults give a plausible mid-tier starter."""
+    """Build a projected player. Defaults give a plausible mid-tier starter.
+
+    `season_points` is derived from `projected` unless given explicitly. That
+    matters more than it looks: the tools call `project_roster`, which *recomputes*
+    `Player.projection` from season pace and overwrites whatever was set here. A
+    fixture that sets only `projection` therefore has it silently discarded, and
+    every player at a position collapses to the same replacement-level number —
+    which makes lineup assertions pass for the wrong reason. Deriving
+    `season_points` so the projection layer reproduces `projected` keeps the
+    fixture's intent intact through that recomputation.
+    """
     return Player(
         id=PlayerId(
             yahoo_id=str(abs(hash(name)) % 100000),
@@ -119,7 +134,12 @@ def make_player(
         bye_week=bye_week,
         injury_status=status,
         percent_owned=percent_owned,
-        season_points=season_points,
+        games_played=FIXTURE_GAMES_PLAYED,
+        season_points=(
+            season_points
+            if season_points is not None
+            else projected * FIXTURE_GAMES_PLAYED
+        ),
         projection=Projection(
             mean=projected,
             floor=floor if floor is not None else projected * 0.6,
@@ -164,9 +184,14 @@ def my_team() -> FantasyTeam:
             slot="BN",
             player=make_player("Injured Guy", Position.WR, projected=13.0, status=InjuryStatus.OUT),
         ),
+        # Projected just above Olave so he wins the flex slot in week 9 — which is
+        # what `test_bye_player_startable_other_weeks` checks — while leaving the
+        # flex weak enough that a 13.5 free-agent RB is a real upgrade. Raising
+        # this makes the roster deep at RB and silently invalidates the waiver
+        # tests, so the two numbers are coupled on purpose.
         RosterSlot(
             slot="BN",
-            player=make_player("Bye Guy", Position.RB, projected=15.0, bye_week=5),
+            player=make_player("Bye Guy", Position.RB, projected=10.5, bye_week=5),
         ),
     ]
     return FantasyTeam(

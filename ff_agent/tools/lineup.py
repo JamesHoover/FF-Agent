@@ -82,12 +82,21 @@ def recommend_lineup(state: LeagueState, params: LineupParams) -> ToolResult:
     else:
         objective, objective_reason = choose_objective(state, week=week, config=cfg)
 
+    # Favor whoever is already starting when projections tie, so the tool does
+    # not recommend churn that gains nothing.
+    current_starters = {
+        slot.player.id.normalized_name
+        for slot in team.roster
+        if slot.is_starting and slot.player is not None
+    }
+
     optimal = optimize_lineup(
         team.players,
         cfg.roster,
         week=week,
         objective=objective,
         exclude_unavailable=True,
+        prefer=current_starters,
     )
     swaps = diff_lineups(team.roster, optimal)
 
@@ -111,8 +120,8 @@ def recommend_lineup(state: LeagueState, params: LineupParams) -> ToolResult:
                 headline=headline,
                 action="No changes.",
                 reasoning=(
-                    f"Every slot is filled with the best available option under a "
-                    f"{objective.value.lower()} objective. {objective_reason}"
+                    f"Every slot is filled with the best available option on an "
+                    f"{objective.label} basis. {objective_reason}"
                 ),
                 confidence=Confidence.HIGH,
                 evidence=[
@@ -283,7 +292,7 @@ def _swap_recommendation(
         action=f"Bench {bench_player.name} ({bench_player.position.value}), "
         f"start {start_player.name} ({start_player.position.value})",
         reasoning=(
-            f"Projects {gain:+.1f} points better on a {objective.value.lower()} basis."
+            f"Projects {gain:+.1f} points better on an {objective.label} basis."
         ),
         confidence=confidence,
         expected_value=gain,

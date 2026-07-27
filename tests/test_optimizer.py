@@ -247,3 +247,69 @@ class TestEdgeCases:
         assert [
             (a.slot, a.player.name if a.player else None) for a in first.assignments
         ] == [(a.slot, a.player.name if a.player else None) for a in second.assignments]
+
+
+class TestNoPointlessChurn:
+    """A recommendation to reshuffle for zero expected points is worse than no
+    recommendation: it costs the manager a decision and teaches distrust.
+
+    This regressed once already — the optimizer broke ties by player name, so two
+    identically-projected players produced a confident-looking `+0.0` swap.
+    """
+
+    def test_identical_projections_produce_no_swap(self, league_config):
+        from ff_agent.models import RosterSlot
+
+        starter = make_player("Incumbent", Position.WR, projected=10.0)
+        bench = make_player("Aaron Challenger", Position.WR, projected=10.0)
+
+        roster = [
+            RosterSlot(slot="QB", player=make_player("QB1", Position.QB, projected=20.0)),
+            RosterSlot(slot="RB", player=make_player("RB1", Position.RB, projected=18.0)),
+            RosterSlot(slot="RB", player=make_player("RB2", Position.RB, projected=15.0)),
+            RosterSlot(slot="WR", player=make_player("WR1", Position.WR, projected=16.0)),
+            RosterSlot(slot="WR", player=starter),
+            RosterSlot(slot="TE", player=make_player("TE1", Position.TE, projected=10.0)),
+            RosterSlot(slot="W/R/T", player=make_player("FLEX1", Position.WR, projected=12.0)),
+            RosterSlot(slot="K", player=make_player("K1", Position.K, projected=8.0)),
+            RosterSlot(slot="DEF", player=make_player("D1", Position.DEF, projected=7.0)),
+            RosterSlot(slot="BN", player=bench),
+        ]
+        players = [s.player for s in roster]
+        incumbents = {s.player.id.normalized_name for s in roster if s.is_starting}
+
+        optimal = optimize_lineup(players, league_config.roster, week=9, prefer=incumbents)
+        assert diff_lineups(roster, optimal) == []
+
+    def test_incumbent_wins_a_tie_even_when_alphabetically_later(self, league_config):
+        """Without the `prefer` set, 'Aaron' would beat 'Zeb' on the name tiebreak."""
+        incumbent = make_player("Zeb Incumbent", Position.WR, projected=10.0)
+        challenger = make_player("Aaron Challenger", Position.WR, projected=10.0)
+        base = [
+            make_player("QB1", Position.QB, projected=20.0),
+            make_player("RB1", Position.RB, projected=18.0),
+            make_player("RB2", Position.RB, projected=15.0),
+            make_player("WR1", Position.WR, projected=16.0),
+            make_player("TE1", Position.TE, projected=10.0),
+            make_player("FLEX1", Position.WR, projected=12.0),
+            make_player("K1", Position.K, projected=8.0),
+            make_player("D1", Position.DEF, projected=7.0),
+        ]
+        optimal = optimize_lineup(
+            [*base, incumbent, challenger],
+            league_config.roster,
+            week=9,
+            prefer={incumbent.id.normalized_name},
+        )
+        assert "Zeb Incumbent" in {p.name for p in optimal.starters}
+
+    def test_a_real_upgrade_is_still_reported(self, league_config, my_team):
+        """The filter must not suppress genuine improvements."""
+        optimal = optimize_lineup(my_team.players, league_config.roster, week=9)
+        swaps = diff_lineups(my_team.roster, optimal)
+        assert swaps, "Kyren Williams (14.0) over Zach Charbonnet (6.0) is a real gain"
+        assert all(gain >= 0.1 for _, _, gain in swaps)
+
+    def test_min_gain_threshold_is_configurable(self, league_config, my_team):
+        optimal = optimize_lineup(my_team.players, league_config.roster, week=9)
+        assert diff_lineups(my_team.roster, optimal, min_gain=999.0) == []

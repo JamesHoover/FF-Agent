@@ -35,6 +35,15 @@ class Objective(StrEnum):
     #: Highest 10th-percentile outcome. For protecting a lead as a big favorite.
     FLOOR = "FLOOR"
 
+    @property
+    def label(self) -> str:
+        """Phrase for user-facing prose, e.g. "on an expected-points basis"."""
+        return {
+            Objective.EXPECTED: "expected-points",
+            Objective.CEILING: "ceiling",
+            Objective.FLOOR: "floor",
+        }[self]
+
 
 @dataclass
 class SlotAssignment:
@@ -91,6 +100,7 @@ def optimize_lineup(
     week: int | None = None,
     objective: Objective = Objective.EXPECTED,
     exclude_unavailable: bool = True,
+    prefer: set[str] | None = None,
 ) -> OptimalLineup:
     """Assign players to starting slots to maximize `objective`.
 
@@ -101,12 +111,18 @@ def optimize_lineup(
         objective: What to maximize.
         exclude_unavailable: Drop OUT/IR/bye players. Turn off to see what a
             lineup would look like if a questionable player were cleared.
+        prefer: Normalized names to favor when scores tie — pass the currently
+            starting players. Two players projecting identically are genuinely
+            interchangeable, and without this the optimizer picks by name and
+            "recommends" a swap worth zero points. Churn for no expected gain is
+            bad advice, so incumbents win ties.
 
     Returns:
         An `OptimalLineup`. Slots that could not be filled are listed in
         `unfilled_slots` rather than raising — a real roster can genuinely lack
         a startable kicker.
     """
+    preferred = prefer or set()
     eligible = [p for p in players if _is_available(p, week, exclude_unavailable)]
 
     slots = roster_config.starter_slots
@@ -129,7 +145,14 @@ def optimize_lineup(
             assignments.append(SlotAssignment(slot=slot, player=None))
             continue
 
-        best = max(candidates, key=lambda p: (score_for(p, objective), p.name))
+        best = max(
+            candidates,
+            key=lambda p: (
+                score_for(p, objective),
+                p.id.normalized_name in preferred,
+                p.name,
+            ),
+        )
         del remaining[best.id.normalized_name]
         assignments.append(
             SlotAssignment(slot=slot, player=best, points=round(score_for(best, objective), 2))
@@ -163,15 +186,27 @@ def optimize_lineup(
     )
 
 
+#: Swaps projected to gain less than this are not worth surfacing. The
+#: projection model's error is far larger than a tenth of a point, so anything
+#: below this is noise dressed up as advice.
+MIN_MEANINGFUL_GAIN = 0.1
+
+
 def diff_lineups(
     current: list[RosterSlot],
     optimal: OptimalLineup,
+    *,
+    min_gain: float = MIN_MEANINGFUL_GAIN,
 ) -> list[tuple[Player, Player, float]]:
     """Compare the currently-set lineup to the optimal one.
 
     Returns (bench_this, start_this, points_gained) tuples — the actual
     actionable output of a lineup check. An empty list means the lineup is
     already optimal, which is a perfectly good answer and worth saying plainly.
+
+    Swaps worth less than `min_gain` are dropped. A recommendation to reshuffle
+    for zero expected points is worse than no recommendation: it costs the
+    manager a decision and teaches them to distrust the tool.
     """
     current_starters = {
         s.player.id.normalized_name: s.player
@@ -198,6 +233,8 @@ def diff_lineups(
         gain = score_for(start_player, optimal.objective) - score_for(
             bench_player, optimal.objective
         )
+        if gain < min_gain:
+            continue
         swaps.append((bench_player, start_player, round(gain, 2)))
 
     return swaps
