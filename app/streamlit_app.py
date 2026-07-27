@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
 
 import streamlit as st
@@ -59,13 +60,20 @@ def run_async(coro):
 # Data loading
 # ---------------------------------------------------------------------------
 @st.cache_data(ttl=900, show_spinner="Syncing league data from Yahoo…")
-def load_state(week: int | None = None, _nonce: int = 0) -> dict:
-    """Fetch and enrich league state.
+def load_state(week: int | None = None, demo: bool = False, _nonce: int = 0) -> dict:
+    """Fetch and enrich league state, or build the synthetic one.
 
     Returns a dict rather than the model because Streamlit's cache pickles the
     result, and a plain dict round-trips more predictably. `_nonce` is how the
     refresh button busts the cache.
     """
+    if demo:
+        from ff_agent.data.demo import build_demo_state
+
+        return build_demo_state(week=week or 9, config=get_league_config()).model_dump(
+            mode="json"
+        )
+
     from ff_agent.data.providers import enrich_league_state
     from ff_agent.data.yahoo import fetch_league_state
 
@@ -77,9 +85,21 @@ def load_state(week: int | None = None, _nonce: int = 0) -> dict:
     return run_async(_load()).model_dump(mode="json")
 
 
-def get_state(week: int | None = None) -> LeagueState:
+def get_state(week: int | None = None, demo: bool = False) -> LeagueState:
     nonce = st.session_state.get("refresh_nonce", 0)
-    return LeagueState.model_validate(load_state(week, _nonce=nonce))
+    return LeagueState.model_validate(load_state(week, demo=demo, _nonce=nonce))
+
+
+def demo_mode_requested() -> bool:
+    """Whether to run on synthetic data.
+
+    Defaults on when Yahoo is not configured, so the app is usable out of the
+    box rather than showing a credentials wall — which is the state anyone
+    waiting on Yahoo API approval is in.
+    """
+    if os.getenv("FF_DEMO", "").strip().lower() in {"1", "true", "yes"}:
+        return True
+    return st.session_state.get("demo_mode", not get_secrets().yahoo_ready)
 
 
 # ---------------------------------------------------------------------------
@@ -392,21 +412,34 @@ def main() -> None:
     st.title("🏈 Fantasy Football Advisor")
 
     secrets = get_secrets()
-    if not secrets.yahoo_ready:
-        st.error(
-            "**Yahoo credentials are not configured.**\n\n"
-            "Locally: copy `.env.example` to `.env` and run "
-            "`python scripts/yahoo_auth.py`.\n\n"
-            "On Union: create the secrets `ff-yahoo-client-id`, "
-            "`ff-yahoo-client-secret`, and `ff-yahoo-refresh-token`."
-        )
-        st.stop()
+    demo = demo_mode_requested()
 
-    # Fail here with a clear message rather than deep inside a tool call.
+    # Config must load in either mode — the demo league still reads scoring and
+    # roster shape from it.
     try:
         get_league_config()
     except Exception as exc:  # noqa: BLE001
         st.error(f"Could not load `config/league.yaml`: {exc}")
+        st.stop()
+
+    if demo:
+        st.warning(
+            "**Demo mode — synthetic data.** Player names are real; every "
+            "projection, score, and roster is invented. Do not make roster "
+            "decisions from this. "
+            + (
+                "Connect Yahoo to use your real league."
+                if not secrets.yahoo_ready
+                else "Turn off *Use demo league* in the sidebar to use your real league."
+            )
+        )
+    elif not secrets.yahoo_ready:
+        # Unreachable in practice (demo defaults on without Yahoo), but explicit
+        # beats a confusing empty page if that default ever changes.
+        st.error(
+            "**Yahoo credentials are not configured.** Copy `.env.example` to "
+            "`.env` and run `python scripts/yahoo_auth.py`."
+        )
         st.stop()
 
     # -- sidebar ------------------------------------------------------------
@@ -425,14 +458,36 @@ def main() -> None:
             st.rerun()
 
         st.checkbox(
+            "Use demo league",
+            value=demo,
+            key="demo_mode",
+            disabled=not secrets.yahoo_ready,
+            help=(
+                "Synthetic data — no credentials needed."
+                if not secrets.yahoo_ready
+                else "Switch between the demo league and your real Yahoo league."
+            ),
+        )
+
+        # The LLM is optional. Presenting the toggle as available when there is
+        # no key just produces a silent no-op and a confused user.
+        llm_ready = secrets.llm_ready
+        st.checkbox(
             "Write explanations with Claude",
-            value=True,
+            value=llm_ready,
             key="use_llm",
-            help="Off: numbers only, no LLM calls.",
+            disabled=not llm_ready,
+            help=(
+                "Needs ANTHROPIC_API_KEY. Without it you still get every "
+                "recommendation, confidence level, and risk — just phrased from "
+                "templates instead of written prose."
+                if not llm_ready
+                else "Off: numbers only, no LLM calls."
+            ),
         )
 
     try:
-        state = get_state()
+        state = get_state(demo=demo)
     except Exception as exc:  # noqa: BLE001
         st.error(f"Could not load league data: {exc}")
         st.exception(exc)
@@ -459,14 +514,12 @@ def main() -> None:
         c for c in grouped if c not in category_order
     ]
 
-    tab_labels = ["💬 Chat", *[c.title() for c in ordered], "📄 Reports"]
-    tabs = st.tabs(tab_labels)
+    # Build the tab list as (label, renderer) pairs so the order can change
+    # without the index arithmetic drifting out of sync with it.
+    panels: list[tuple[str, Any]] = []
 
-    with tabs[0]:
-        render_chat(state)
-
-    for offset, category in enumerate(ordered, start=1):
-        with tabs[offset]:
+    def tool_panel(category: str):
+        def render() -> None:
             specs = grouped[category]
             picked = st.radio(
                 "Tool",
@@ -486,8 +539,22 @@ def main() -> None:
                 )
             render_tool_form(spec, state)
 
-    with tabs[-1]:
-        render_reports()
+        return render
+
+    chat_panel = ("💬 Chat", lambda: render_chat(state))
+
+    # Chat needs an API key. When there isn't one it goes last, because a dead
+    # tab in the default position makes the app look broken rather than degraded.
+    if secrets.llm_ready:
+        panels.append(chat_panel)
+    panels += [(category.title(), tool_panel(category)) for category in ordered]
+    panels.append(("📄 Reports", render_reports))
+    if not secrets.llm_ready:
+        panels.append(chat_panel)
+
+    for tab, (_, render) in zip(st.tabs([label for label, _ in panels]), panels, strict=True):
+        with tab:
+            render()
 
 
 main()

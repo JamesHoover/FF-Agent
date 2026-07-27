@@ -25,6 +25,11 @@ from ff_agent.models import (
 )
 from ff_agent.tools.base import tool
 
+#: Below this, a pickup does nothing for you now *or* at the player's ceiling.
+#: Same reasoning as the lineup tool's churn threshold: the projection error is
+#: far larger than half a point, so anything under it is noise.
+MIN_USEFUL_GAIN = 0.5
+
 
 class WaiverParams(BaseModel):
     limit: int = Field(default=6, ge=1, le=25, description="How many targets to return.")
@@ -87,7 +92,11 @@ def recommend_waivers(state: LeagueState, params: WaiverParams) -> ToolResult:
     # once because a pickup almost always costs a roster spot.
     drop_candidate = _worst_droppable(team.players, baseline)
 
-    scored: list[tuple[Player, float]] = []
+    baseline_ceiling = optimize_lineup(
+        team.players, cfg.roster, week=week, objective=Objective.CEILING
+    ).projected_total
+
+    scored: list[tuple[Player, float, float]] = []
     for candidate in candidates:
         # Marginal value = what the optimal lineup becomes with this player on the
         # roster, minus what it is now. This automatically handles positional need.
@@ -95,14 +104,21 @@ def recommend_waivers(state: LeagueState, params: WaiverParams) -> ToolResult:
             [*team.players, candidate], cfg.roster, week=week, objective=Objective.EXPECTED
         )
         gain = round(with_candidate.projected_total - baseline_total, 2)
-        scored.append((candidate, gain))
 
-    # Ties on marginal value broken by ceiling — between two players who help the
-    # lineup equally now, take the one with more upside.
-    scored.sort(
-        key=lambda pair: (pair[1], pair[0].projection.ceiling if pair[0].projection else 0),
-        reverse=True,
-    )
+        # Upside value, by the same marginal logic but on ceilings: "if he hits,
+        # how much better is my lineup?" Ranking stashes by raw ceiling instead
+        # floods the list with backup QBs, whose ceilings look great and are
+        # worth nothing in a one-QB league because you can never start them.
+        # Running it through the optimizer makes the slot structure do that work.
+        with_candidate_ceiling = optimize_lineup(
+            [*team.players, candidate], cfg.roster, week=week, objective=Objective.CEILING
+        )
+        ceiling_gain = round(with_candidate_ceiling.projected_total - baseline_ceiling, 2)
+
+        scored.append((candidate, gain, ceiling_gain))
+
+    # This week's help first; upside breaks ties and orders the stashes.
+    scored.sort(key=lambda row: (row[1], row[2]), reverse=True)
 
     faab_budget = (
         team.faab_remaining
@@ -110,8 +126,18 @@ def recommend_waivers(state: LeagueState, params: WaiverParams) -> ToolResult:
         else cfg.waivers.faab_budget
     )
 
+    # A player who cannot crack the lineup even at his ceiling is not a stash —
+    # he is a wasted roster spot. Recommending him is how a waiver list fills up
+    # with backup quarterbacks. They stay in `ranked` for transparency, but they
+    # do not get a recommendation.
+    worth_recommending = [
+        row for row in scored if row[1] > MIN_USEFUL_GAIN or row[2] > MIN_USEFUL_GAIN
+    ]
+
     recommendations: list[Recommendation] = []
-    for rank, (player, gain) in enumerate(scored[: params.limit], start=1):
+    for rank, (player, gain, ceiling_gain) in enumerate(
+        worth_recommending[: params.limit], start=1
+    ):
         is_stash = gain <= 0.5
         if is_stash and not params.include_stashes:
             continue
@@ -119,6 +145,7 @@ def recommend_waivers(state: LeagueState, params: WaiverParams) -> ToolResult:
             _waiver_recommendation(
                 player=player,
                 gain=gain,
+                ceiling_gain=ceiling_gain,
                 rank=rank,
                 drop_candidate=drop_candidate,
                 faab_budget=faab_budget,
@@ -158,12 +185,13 @@ def recommend_waivers(state: LeagueState, params: WaiverParams) -> ToolResult:
                     "position": p.position.value,
                     "team": p.nfl_team,
                     "marginal_points": gain,
+                    "upside_points": ceiling_gain,
                     "projected": p.projection.mean if p.projection else None,
                     "ceiling": p.projection.ceiling if p.projection else None,
                     "percent_owned": p.percent_owned,
                     "status": p.injury_status.value,
                 }
-                for i, (p, gain) in enumerate(scored[: params.limit * 2], start=1)
+                for i, (p, gain, ceiling_gain) in enumerate(scored[: params.limit * 2], start=1)
             ],
         },
     )
@@ -173,6 +201,7 @@ def _waiver_recommendation(
     *,
     player: Player,
     gain: float,
+    ceiling_gain: float,
     rank: int,
     drop_candidate: Player | None,
     faab_budget: int,
@@ -219,11 +248,21 @@ def _waiver_recommendation(
 
     if is_stash:
         action = f"Stash {player.name}"
-        reasoning = (
-            f"He does not improve your lineup this week, but his ceiling "
-            f"({player.projection.ceiling:.1f} if healthy) is worth a roster spot if you "
-            f"can afford one. This is a bet on role change, not current production."
-        ) if player.projection else "Speculative add."
+        if ceiling_gain >= 1.0 and player.projection:
+            reasoning = (
+                f"He does not help this week, but if he hits his ceiling "
+                f"({player.projection.ceiling:.1f}) your lineup gains {ceiling_gain:.1f} "
+                f"points — he would actually crack it, unlike most high-ceiling "
+                f"free agents at positions you are already set at. A bet on role "
+                f"change, not current production."
+            )
+        else:
+            reasoning = (
+                f"Speculative only. Even at his ceiling he adds roughly "
+                f"{ceiling_gain:.1f} points to your optimal lineup, because you are "
+                f"already set at {player.position.value}. Worth a roster spot only if "
+                f"you have one to spare."
+            )
         confidence = Confidence.LOW
     else:
         action = f"Claim {player.name} ({player.position.value})"

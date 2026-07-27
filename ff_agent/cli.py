@@ -201,7 +201,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     params: dict[str, Any] = json.loads(args.params) if args.params else {}
 
     async def _run():
-        state = await _load_state(week=args.week)
+        state = await _load_state(week=args.week, demo=args.demo)
         result = await registry.invoke(args.tool, state, params)
         if args.narrate:
             from ff_agent.llm import AdvisorLLM
@@ -236,7 +236,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         return 1
 
     async def _run():
-        state = await _load_state(week=args.week)
+        state = await _load_state(week=args.week, demo=args.demo)
         results = []
         for tool_name, params in recipe:
             print(f"Running {tool_name}…", file=sys.stderr)
@@ -281,8 +281,21 @@ def cmd_report(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # shared
 # ---------------------------------------------------------------------------
-async def _load_state(week: int | None = None):
+async def _load_state(week: int | None = None, demo: bool = False):
+    """Fetch league state, or build the synthetic one.
+
+    Demo mode short-circuits every provider: the point is to run with no
+    credentials at all, so enrichment is skipped rather than attempted and
+    warned about.
+    """
     from ff_agent.config import get_league_config
+
+    if demo:
+        from ff_agent.data.demo import build_demo_state
+
+        config = get_league_config()
+        return build_demo_state(week=week or 9, config=config)
+
     from ff_agent.data.providers import enrich_league_state
     from ff_agent.data.yahoo import fetch_league_state
 
@@ -335,6 +348,10 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("tool")
     run_parser.add_argument("--params", help="JSON object of tool params")
     run_parser.add_argument("--week", type=int)
+    run_parser.add_argument(
+        "--demo", action="store_true",
+        help="Use the synthetic demo league instead of Yahoo (no credentials needed)",
+    )
     run_parser.add_argument("--narrate", action="store_true", help="add LLM explanation")
     run_parser.add_argument("--json", action="store_true", help="raw JSON output")
     run_parser.set_defaults(func=cmd_run)
@@ -345,6 +362,10 @@ def main(argv: list[str] | None = None) -> int:
         help="nightly_sync | waiver_report | lineup_check | final_lineup | full",
     )
     report_parser.add_argument("--week", type=int)
+    report_parser.add_argument(
+        "--demo", action="store_true",
+        help="Use the synthetic demo league instead of Yahoo (no credentials needed)",
+    )
     report_parser.add_argument("--narrate", action="store_true")
     report_parser.set_defaults(func=cmd_report)
 
