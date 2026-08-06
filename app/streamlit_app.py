@@ -21,7 +21,9 @@ from typing import Any
 
 import streamlit as st
 
+from ff_agent.attribution import attribution_markdown
 from ff_agent.config import get_league_config, get_secrets, reset_caches
+from ff_agent.data.demo import demo_config
 from ff_agent.models import Confidence, LeagueState, Recommendation, ToolResult
 from ff_agent.tools import registry
 from ff_agent.tools.forms import FieldKind, FieldSpec, describe_params
@@ -71,9 +73,11 @@ def load_state(week: int | None = None, demo: bool = False, _nonce: int = 0) -> 
     if demo:
         from ff_agent.data.demo import build_demo_state
 
-        return build_demo_state(week=week or 9, config=get_league_config()).model_dump(
-            mode="json"
-        )
+        # No `config=` — the default is `demo_config()`, which layers the demo's
+        # own identity over the committed scoring and roster rules. Passing
+        # `get_league_config()` here would demand a real FF_LEAGUE_ID to build a
+        # league that is entirely synthetic.
+        return build_demo_state(week=week or 9).model_dump(mode="json")
 
     from ff_agent.data.providers import enrich_league_state
     from ff_agent.data.yahoo import fetch_league_state
@@ -388,6 +392,33 @@ def render_reports() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Footer
+# ---------------------------------------------------------------------------
+# What the footer says about the data on screen. Re-initialized on every script
+# run (Streamlit re-executes this module top to bottom), so it never carries a
+# stale value the way `st.session_state` would. `main` updates it once the mode
+# is actually known — which can be *after* the initial guess, since a failed
+# Yahoo load falls back to the demo league.
+_page = {"demo": False}
+
+
+def render_footer() -> None:
+    """Attribution footer, required on every page showing Yahoo Fantasy data.
+
+    This app is a single Streamlit page with tabs, so one call at the bottom of
+    the script covers every tab.
+
+    Reaching that call on the error paths is the fiddly part. Streamlit
+    *discards* anything written after `st.stop()` — a `finally` block does run,
+    but its elements never reach the page. So `main` returns instead of stopping,
+    and unexpected exceptions are caught below, which leaves ordinary control
+    flow as the only way the script ends.
+    """
+    st.divider()
+    st.caption(attribution_markdown(demo=_page["demo"]))
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 def main() -> None:
@@ -395,14 +426,18 @@ def main() -> None:
 
     secrets = get_secrets()
     demo = demo_mode_requested()
+    _page["demo"] = demo
 
     # Config must load in either mode — the demo league still reads scoring and
-    # roster shape from it.
+    # roster shape from it. It just must not be loaded the *same* way: the demo
+    # supplies its own league identity, and checking the real one here dead-ends
+    # the app on an error page in exactly the configuration the container runs
+    # (FF_DEMO=1, no FF_LEAGUE_ID), which is the one demo mode exists to serve.
     try:
-        get_league_config()
+        demo_config() if demo else get_league_config()
     except Exception as exc:  # noqa: BLE001
         st.error(f"Could not load `config/league.yaml`: {exc}")
-        st.stop()
+        return
 
     if demo:
         st.warning(
@@ -422,7 +457,7 @@ def main() -> None:
             "**Yahoo credentials are not configured.** Copy `.env.example` to "
             "`.env` and run `python scripts/yahoo_auth.py`."
         )
-        st.stop()
+        return
 
     # -- sidebar ------------------------------------------------------------
     with st.sidebar:
@@ -475,7 +510,7 @@ def main() -> None:
             # Nothing to fall back to; the demo builder itself failed.
             st.error(f"Could not build the demo league: {exc}")
             st.exception(exc)
-            st.stop()
+            return
 
         # Having credentials is not the same as having working access — Yahoo
         # gates the Fantasy API behind a separate approval, so a configured app
@@ -492,7 +527,7 @@ def main() -> None:
                 "account — apply at https://sports.yahoo.com/developer/ . Your "
                 "credentials themselves are fine."
             )
-        demo = True
+        demo = _page["demo"] = True
         state = get_state(demo=True)
 
     with st.sidebar:
@@ -559,4 +594,16 @@ def main() -> None:
             render()
 
 
-main()
+try:
+    main()
+except Exception as exc:  # noqa: BLE001
+    # A crash partway through can still leave Yahoo data on the page above it,
+    # so the footer has to survive one. Catching is what lets the script reach
+    # `render_footer` — an escaping exception would take the footer with it.
+    #
+    # `st.rerun()` and `st.stop()` raise from BaseException, not Exception, so
+    # Streamlit's own control flow passes through this untouched.
+    st.error("The advisor hit an unexpected error.")
+    st.exception(exc)
+
+render_footer()

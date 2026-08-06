@@ -30,6 +30,7 @@ from typing import Any
 import flyte
 import flyte.report
 
+from ff_agent.attribution import attribution_html
 from ff_agent.config import get_league_config
 from ff_agent.models import LeagueState, Report, ToolResult
 from ff_agent.pipelines.environments import analysis_env, sync_env
@@ -301,6 +302,9 @@ def _render_html(report: Report) -> str:
         f"<h2>{report.kind.replace('_', ' ').title()} — Week {report.week}</h2>"
         f"<div style='white-space:pre-wrap'>{narrative}</div>"
         f"{sections}{warnings}"
+        # Yahoo's terms require attribution in the footer of every page showing
+        # their data, and the Union run report is such a page.
+        f"{attribution_html()}"
     )
 
 

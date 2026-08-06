@@ -19,6 +19,8 @@ import logging
 import sys
 from typing import Any
 
+from ff_agent.attribution import attribution_text
+
 
 def _configure_logging(verbose: bool) -> None:
     logging.basicConfig(
@@ -284,6 +286,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         print()
         _print_result(result)
 
+    print()
+    print(attribution_text(demo=args.demo))
     print(f"\nSaved to {path}", file=sys.stderr)
     return 0
 
@@ -303,8 +307,10 @@ async def _load_state(week: int | None = None, demo: bool = False):
     if demo:
         from ff_agent.data.demo import build_demo_state
 
-        config = get_league_config()
-        return build_demo_state(week=week or 9, config=config)
+        # Deliberately no `config=` — see the note in app/streamlit_app.py.
+        # Demo mode has to work with nothing configured, and `get_league_config`
+        # requires a real FF_LEAGUE_ID.
+        return build_demo_state(week=week or 9)
 
     from ff_agent.data.providers import enrich_league_state
     from ff_agent.data.yahoo import fetch_league_state
